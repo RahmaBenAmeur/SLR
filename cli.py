@@ -58,6 +58,8 @@ from slrresearch.protocol.stage import ProtocolStage
 from slrresearch.screening.stage import HUMAN_DECISIONS, ScreeningStage
 from slrresearch.search.sources import SearchConfig
 from slrresearch.search.stage import SearchStage
+from slrresearch.core.schemas.synthesis import SynthesisOutcome
+from slrresearch.synthesis.stage import SynthesisStage
 
 GATES = ("G1", "G2", "G3", "G4", "G5", "G6")
 
@@ -172,6 +174,14 @@ def _parser() -> argparse.ArgumentParser:
     qa.add_argument("--review-confidence", type=float, default=0.75,
                     help="sous ce seuil, envoyer l'évaluation en revue G4 (défaut 0.75)")
     qa.add_argument("--force", action="store_true", help="ignorer le cache et refaire les évaluations")
+
+    sy = sub.add_parser("synthesis", help="étape 9 : synthèse narrative, PRISMA, citations vérifiées + porte G6")
+    sy.add_argument("--run-id", required=True)
+    sy.add_argument("--max-calls", type=int, default=40, help="budget d'appels LLM (défaut 40 : plan + un appel par thème)")
+    sy.add_argument("--max-tokens", type=int, default=None)
+    sy.add_argument("--max-seconds", type=float, default=None)
+    sy.add_argument("--pause", type=float, default=2.1, help="secondes entre deux appels LLM (défaut 2.1)")
+    sy.add_argument("--force", action="store_true", help="ignorer le cache : refaire le plan et tous les thèmes")
 
     g = sub.add_parser("gates", help="lister les points de revue ouverts")
     g.add_argument("--run-id", required=True)
@@ -303,6 +313,14 @@ def _print_quality_summary(store) -> None:
           f"acceptées : {s.accepted} ; à revoir : {s.human_review} ; erreurs : {s.llm_errors}")
     print(f"Coût de ce lancement : {s.llm_calls} appels, {s.tokens} tokens ; juge : {outcome.judge_model}")
 
+
+def _print_synthesis_summary(store) -> None:
+    outcome = store.read_artifact("synthesis", SynthesisOutcome)
+    s = outcome.summary
+    print(f"Plan : {outcome.plan.source} ; thèmes : {s.themes} (rédigés : {s.written} ; partiels : {s.partial} ; "
+          f"abstentions : {s.abstained} ; erreurs : {s.llm_error})")
+    print(f"Phrases vérifiées : {s.sentences_verified} ; refusées : {s.sentences_rejected} ; études citées : {s.cited_papers}")
+    print(f"Coût de ce lancement : {s.llm_calls} appels, {s.tokens} tokens ; planner : {outcome.planner_model} ; writer : {outcome.writer_model}")
 
 def main(argv=None, make_model=build_model, transport=None, env=None, stage_options=None) -> int:
     args = _parser().parse_args(argv)
@@ -454,6 +472,23 @@ def main(argv=None, make_model=build_model, transport=None, env=None, stage_opti
             if store.exists("quality"):
                 _print_quality_summary(store)
             return code
+
+        if args.command == "synthesis":
+            def show_synthesis(index, total, label, status):
+                print(f"[{index}/{total}] {label} : {status}", flush=True)
+            try:
+                stage = SynthesisStage(pause=args.pause, force=args.force, progress=show_synthesis)
+            except ValueError as exc:
+                print(f"ERREUR : {exc}")
+                return 1
+            try:
+                code = _report(stage.run(ctx))
+            except KeyboardInterrupt:
+                print("INTERROMPU : les thèmes déjà écrits sont conservés, relancez la même commande pour reprendre.")
+                return 130
+            if store.exists("synthesis"):
+                _print_synthesis_summary(store)
+            return code
         if args.command == "gates":
             found = False
             for gate in GATES:
@@ -494,6 +529,12 @@ def main(argv=None, make_model=build_model, transport=None, env=None, stage_opti
                 decision = decision.strip().lower()
                 if decision not in ("approved", "rejected"):
                     print(f"ERREUR : pour la porte G4, la décision doit être « approved » ou « rejected » (reçu : {args.decision!r}).")
+                    return 1
+
+            if args.item.startswith("G6:"):
+                decision = decision.strip().lower()
+                if decision not in ("approved", "rejected"):
+                    print(f"ERREUR : pour la porte G6, la décision doit être « approved » ou « rejected » (reçu : {args.decision!r}).")
                     return 1
             item = ctx.queue.close_item(args.item, decision, args.by, args.why)
             print(f"Fermé : {item.id} -> {item.decision} par {item.decided_by}.")

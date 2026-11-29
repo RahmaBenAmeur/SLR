@@ -1,6 +1,7 @@
 """Step 8: evidence-grounded, per-study quality reporting appraisal."""
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
 
@@ -26,6 +27,16 @@ ARTIFACT = "quality"
 VERSION = "quality-appraisal-v1"
 REVIEW_CONFIDENCE = 0.75
 
+# Numéro de renvoi collé à une ponctuation après un mot ("questions.22 We adapted"), fréquent dans le texte des PDF.
+_FOOTNOTE_MARK = re.compile(r"(?<=[A-Za-z][.,;:!?)\]])\d{1,3}(?=\s|$)")
+
+
+def _quote_in_text(quote: str, text: str) -> bool:
+    """La citation du juge est-elle dans le chunk ? Comparaison exacte (après `flat`), puis sans les numéros de renvoi
+    collés après une ponctuation. Les nombres de la citation restent comparés tels quels (« 5.12 » n'est jamais retouché)."""
+    if flat(quote) in flat(text):
+        return True
+    return flat(_FOOTNOTE_MARK.sub("", quote)) in flat(_FOOTNOTE_MARK.sub("", text))
 
 def load_prompt(prompt_dir: Path | None = None) -> str:
     path = prompt_dir / PROMPT_NAME if prompt_dir else Path("configs/prompts") / PROMPT_NAME
@@ -190,7 +201,7 @@ class QualityStage:
                                             evidence_context, model_name, prompt_template,
                                             self.review_confidence)
             cached = prior.get(evidence_paper.paper_id)
-            if cached is not None and cached.fingerprint == fingerprint_value and cached.status != "incomplete":
+            if (cached is not None and cached.fingerprint == fingerprint_value and cached.status != "incomplete" and not any(item.status == "llm_error" for item in cached.assessments)):
                 paper = _apply_gate(cached, ctx.queue)
                 if paper.status == "waiting_human" and paper.review_item_id:
                     item = ctx.queue.open_item("G4", "quality", paper.review_item_id.removeprefix("G4:quality:"),
@@ -218,7 +229,7 @@ class QualityStage:
                     chunk = chunks.get(answer.chunk_id)
                     quote_ok = bool(answer.rating == "not_reported" or
                                     (chunk and chunk.paper_id == evidence_paper.paper_id
-                                     and flat(answer.quote) in flat(chunk.text)))
+                                        and _quote_in_text(answer.quote, chunk.text)))
                     if not quote_ok:
                         assessments.append(QualityAssessment(
                             criterion_id=answer.criterion_id, rating=answer.rating,
@@ -240,7 +251,9 @@ class QualityStage:
                 paper = QualityPaper(paper_id=evidence_paper.paper_id, fingerprint=fingerprint_value,
                                      status="incomplete", assessments=assessments)
                 pending = [item for item in assessments if item.status == "human_review"]
-                if pending:
+                if any(item.status == "llm_error" for item in assessments):
+                    paper = paper.model_copy(update={"note": "Citation absente du chunk pour au moins un critère; relancez pour refaire cet article."})
+                elif pending:
                     gate_id = _gate_id(paper.paper_id, fingerprint_value, assessments)
                     reason = ("Revoir les critères qualité " + ", ".join(item.criterion_id for item in pending)
                               + ". Vérifier les citations dans le PDF; pour not_reported, vérifier le texte complet avant de confirmer l'absence.")

@@ -1,12 +1,15 @@
 """Recherche lexicale et sémantique des chunks, avec fusion hybride par RRF.
 
-La voie lexicale est locale et déterministe. La voie dense utilise le endpoint local Ollama `/api/embed`.
+La voie lexicale est locale et déterministe. La voie dense utilise Ollama local (`/api/embed`)
+ou une API distante compatible OpenAI (`/embeddings`), au choix via EMBEDDING_PROVIDER dans le .env
+(voir `build_embedding_client`).
 La fusion RRF combine les deux classements sans comparer leurs scores de nature différente.
 """
 import json
 import hashlib
 import math
 import re
+import time
 from collections import Counter
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -57,6 +60,10 @@ class OllamaEmbeddingClient:
         self.timeout = timeout
         self.batch_size = batch_size
 
+    @property
+    def signature(self) -> str:
+        return f"ollama:{self.model}"
+
     def _embed(self, inputs: list[str]) -> list[list[float]]:
         body = json.dumps({"model": self.model, "input": inputs}, ensure_ascii=False).encode("utf-8")
         request = Request(self.base_url + "/api/embed", data=body,
@@ -83,6 +90,94 @@ class OllamaEmbeddingClient:
 
     def embed_query(self, text: str) -> list[float]:
         return self._embed([text])[0]
+
+
+class OpenAICompatibleEmbeddingClient:
+    """Client d'une API distante d'embeddings au format OpenAI : POST {base_url}/embeddings.
+
+    Fonctionne avec OpenAI, Mistral, Together, Jina, vLLM, LM Studio... : seuls base_url, modele et cle changent.
+    La cle n'apparait jamais dans les messages d'erreur. Les erreurs temporaires (429, 5xx) sont retentees.
+    """
+
+    RETRY_CODES = (429, 500, 502, 503, 504)
+
+    def __init__(self, base_url: str, model: str, api_key: str, timeout: float = 120.0,
+                 batch_size: int = 64, max_retries: int = 3, retry_delay: float = 2.0):
+        if not base_url.startswith(("http://", "https://")):
+            raise ConfigError("EMBEDDING_BASE_URL doit commencer par http:// ou https://")
+        if not model.strip() or timeout <= 0 or batch_size <= 0 or max_retries < 0 or retry_delay < 0:
+            raise ConfigError("modèle, timeout, taille de lot et reprises des embeddings doivent être valides")
+        if not api_key.strip():
+            raise ConfigError("EMBEDDING_API_KEY manquante dans .env (nécessaire avec EMBEDDING_PROVIDER=openai)")
+        self.base_url = base_url.rstrip("/")
+        self.model = model.strip()
+        self.api_key = api_key.strip()
+        self.timeout = timeout
+        self.batch_size = batch_size
+        self.max_retries = max_retries
+        self.retry_delay = retry_delay
+
+    @property
+    def signature(self) -> str:
+        return f"openai:{self.model}"
+
+    def _embed(self, inputs: list[str]) -> list[list[float]]:
+        body = json.dumps({"model": self.model, "input": inputs}, ensure_ascii=False).encode("utf-8")
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"}
+        payload = None
+        for attempt in range(self.max_retries + 1):
+            request = Request(self.base_url + "/embeddings", data=body, headers=headers, method="POST")
+            try:
+                with urlopen(request, timeout=self.timeout) as response:
+                    payload = json.loads(response.read().decode("utf-8"))
+                break
+            except HTTPError as exc:
+                if exc.code in self.RETRY_CODES and attempt < self.max_retries:
+                    time.sleep(self.retry_delay * (attempt + 1))
+                    continue
+                raise ConfigError(
+                    f"L'API d'embeddings a répondu HTTP {exc.code}; vérifiez EMBEDDING_API_KEY, "
+                    f"EMBEDDING_BASE_URL et le modèle {self.model!r}.") from exc
+            except (URLError, TimeoutError, OSError) as exc:
+                if attempt < self.max_retries:
+                    time.sleep(self.retry_delay * (attempt + 1))
+                    continue
+                raise ConfigError(f"Impossible de joindre l'API d'embeddings à {self.base_url}.") from exc
+            except ValueError as exc:
+                raise ConfigError("réponse de l'API d'embeddings illisible (JSON invalide)") from exc
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, list) or len(data) != len(inputs) or any(not isinstance(d, dict) for d in data):
+            raise ConfigError("réponse de l'API d'embeddings invalide ou nombre de vecteurs inattendu")
+        if any(isinstance(d.get("index"), int) for d in data):
+            data = sorted(data, key=lambda d: d.get("index", 0))
+        vectors = [d.get("embedding") for d in data]
+        if any(not isinstance(v, list) or not v or any(not isinstance(x, (int, float)) for x in v) for v in vectors):
+            raise ConfigError("l'API d'embeddings a renvoyé un vecteur vide ou invalide")
+        return vectors
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        result: list[list[float]] = []
+        for offset in range(0, len(texts), self.batch_size):
+            result.extend(self._embed(texts[offset:offset + self.batch_size]))
+        return result
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._embed([text])[0]
+
+
+def build_embedding_client(settings):
+    """Construit le client d'embeddings choisi dans le .env (EMBEDDING_PROVIDER = ollama | openai).
+
+    C'est LE point d'entree : le reste du code ne connait ni Ollama ni l'API distante.
+    """
+    provider = settings.embedding_provider
+    if provider == "ollama":
+        return OllamaEmbeddingClient(base_url=settings.ollama_base_url, model=settings.ollama_embedding_model,
+                                     timeout=settings.timeout_seconds)
+    if provider == "openai":
+        return OpenAICompatibleEmbeddingClient(base_url=settings.embedding_base_url, model=settings.embedding_model,
+                                               api_key=settings.embedding_api_key, timeout=settings.timeout_seconds)
+    raise ConfigError(f"EMBEDDING_PROVIDER={provider!r} inconnu ; valeurs possibles : ollama, openai")
 
 
 class HybridRetriever:

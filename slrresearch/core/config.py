@@ -11,8 +11,16 @@ from typing import Mapping
 from slrresearch.core.errors import ConfigError
 
 PROVIDERS = ("ollama", "groq")
+# Fournisseur d'embeddings, INDEPENDANT du fournisseur LLM :
+#   ollama = Ollama local ; openai = toute API distante compatible OpenAI (/v1/embeddings :
+#   OpenAI, Mistral, Together, Jina, vLLM, LM Studio...).
+EMBEDDING_PROVIDERS = ("ollama", "openai")
 # Un modele par ROLE : le juge de fidelite doit pouvoir etre different de l'extracteur.
 ROLES = ("screening", "extraction", "judge", "writer", "planner")
+# Writer sur un modele gpt-oss chez Groq : le raisonnement compte dans la sortie, dont la limite par defaut
+# (1024 tokens) laisse la reponse vide ou coupee. Limite gardee basse a cause du quota de tokens par minute.
+GROQ_WRITER_MAX_TOKENS = 2500
+GROQ_WRITER_REASONING_EFFORT = "low"
 
 
 @dataclass(frozen=True)
@@ -28,6 +36,10 @@ class Settings:
     contact_email: str = ""
     openalex_api_key: str = ""
     semantic_scholar_api_key: str = ""
+    embedding_provider: str = "ollama"
+    embedding_model: str = "text-embedding-3-small"  # utilise seulement avec embedding_provider=openai
+    embedding_base_url: str = "https://api.openai.com/v1"  # idem
+    embedding_api_key: str = ""  # idem
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Settings":
@@ -42,6 +54,12 @@ class Settings:
             timeout = float(get("LLM_TIMEOUT", "120"))
         except ValueError as exc:
             raise ConfigError("LLM_TIMEOUT doit etre un nombre (secondes)") from exc
+
+        embedding_provider = get("EMBEDDING_PROVIDER", "ollama").lower()
+        if embedding_provider not in EMBEDDING_PROVIDERS:
+            raise ConfigError(
+                f"EMBEDDING_PROVIDER={embedding_provider!r} inconnu ; valeurs possibles : {EMBEDDING_PROVIDERS}"
+            )
 
         # Surcharges par role, lues uniquement pour le fournisseur ACTIF :
         #   OLLAMA_MODEL_JUDGE=...   /   GROQ_MODEL_JUDGE=...
@@ -63,6 +81,10 @@ class Settings:
             contact_email=get("CONTACT_EMAIL"),
             openalex_api_key=get("OPENALEX_API_KEY"),
             semantic_scholar_api_key=get("SEMANTIC_SCHOLAR_API_KEY"),
+            embedding_provider=embedding_provider,
+            embedding_model=get("EMBEDDING_MODEL", "text-embedding-3-small"),
+            embedding_base_url=get("EMBEDDING_BASE_URL", "https://api.openai.com/v1"),
+            embedding_api_key=get("EMBEDDING_API_KEY"),
         )
 
     @property
@@ -73,6 +95,21 @@ class Settings:
         if role not in ROLES:
             raise ConfigError(f"role inconnu : {role!r} ; roles possibles : {ROLES}")
         return self.role_models.get(role) or self.default_model
+
+    @property
+    def active_embedding_model(self) -> str:
+        """Nom du modele d'embeddings du fournisseur actif."""
+        return self.ollama_embedding_model if self.embedding_provider == "ollama" else self.embedding_model
+
+    @property
+    def embedding_signature(self) -> str:
+        """Identifiant des embeddings pour les empreintes de cache.
+
+        Avec Ollama : le nom du modele seul (comme avant, pour ne pas invalider les caches existants).
+        Avec une API distante : « openai:modele ».
+        """
+        model = self.active_embedding_model
+        return model if self.embedding_provider == "ollama" else f"{self.embedding_provider}:{model}"
 
     @property
     def judge_is_independent(self) -> bool:
@@ -114,11 +151,15 @@ def build_model(settings: Settings, role: str):
             raise ConfigError("GROQ_API_KEY manquante dans .env (necessaire avec LLM_PROVIDER=groq)")
         from langchain_groq import ChatGroq
 
+        options = {}
+        if role == "writer" and "gpt-oss" in name:
+            options = {"max_tokens": GROQ_WRITER_MAX_TOKENS, "reasoning_effort": GROQ_WRITER_REASONING_EFFORT}
         return ChatGroq(
             model=name,
             api_key=settings.groq_api_key,
             temperature=0,
             timeout=settings.timeout_seconds,
+            **options,
         )
     except ImportError as exc:
         pkg = "langchain-ollama" if settings.llm_provider == "ollama" else "langchain-groq"

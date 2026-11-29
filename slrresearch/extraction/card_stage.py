@@ -21,7 +21,7 @@ from slrresearch.extraction.reader import load_paper_text
 from slrresearch.extraction.study_card import (
     FIELDS, PROMPT_NAME, card_file, fill_field, fingerprint, load_card, load_prompt, save_card,
 )
-from slrresearch.extraction.retrieval import HybridRetriever, OllamaEmbeddingClient
+from slrresearch.extraction.retrieval import HybridRetriever, build_embedding_client
 
 ARTIFACT = "study_cards"
 ROLE = "extraction"
@@ -73,12 +73,10 @@ class StudyCardStage:
             return StageResult(status="failed", message="aucun papier extrait : rien à résumer.")
         template = load_prompt(directory=self.prompt_dir)
         model = ctx.settings.model_for(ROLE)
-        embedding_model = ctx.settings.ollama_embedding_model if self.retrieval_mode != "lexical" else ""
+        embedding_model = ctx.settings.embedding_signature if self.retrieval_mode != "lexical" else ""
         retriever = None
         if self.retrieval_mode != "lexical":
-            retriever = HybridRetriever(OllamaEmbeddingClient(
-                base_url=ctx.settings.ollama_base_url, model=embedding_model,
-                timeout=ctx.settings.timeout_seconds), mode=self.retrieval_mode)
+            retriever = HybridRetriever(build_embedding_client(ctx.settings), mode=self.retrieval_mode)
         run_dir = ctx.store.run_dir
 
         entries: dict[str, CardEntry] = {}

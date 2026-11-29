@@ -18,7 +18,7 @@ from slrresearch.core.schemas.study_card import StudyCardsOutcome, StudyCard
 from slrresearch.evidence.fidelity import _apply_human_decision, _report, PROMPT_NAME as FIDELITY_PROMPT_NAME
 from slrresearch.extraction.reader import load_paper_text
 from slrresearch.extraction.study_card import FieldSpec, fill_field, load_prompt
-from slrresearch.extraction.retrieval import HybridRetriever, OllamaEmbeddingClient
+from slrresearch.extraction.retrieval import HybridRetriever, build_embedding_client
 
 ARTIFACT = "facet_evidence"
 VERSION = "facet-evidence-v3"
@@ -217,12 +217,10 @@ class FacetEvidenceStage:
 
         extraction_model = ctx.settings.model_for("extraction")
         judge_model = ctx.settings.model_for("judge")
-        embedding_model = ctx.settings.ollama_embedding_model if self.retrieval_mode != "lexical" else ""
+        embedding_model = ctx.settings.embedding_signature if self.retrieval_mode != "lexical" else ""
         retriever = None
         if self.retrieval_mode != "lexical":
-            retriever = HybridRetriever(OllamaEmbeddingClient(
-                base_url=ctx.settings.ollama_base_url, model=embedding_model,
-                timeout=ctx.settings.timeout_seconds), mode=self.retrieval_mode)
+            retriever = HybridRetriever(build_embedding_client(ctx.settings), mode=self.retrieval_mode)
         extraction_template = load_prompt()
         judge_template = load_fidelity_prompt()
         pacer = _CallPacer(self.pause, self._sleep, self._clock)
