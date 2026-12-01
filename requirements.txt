@@ -8,3 +8,4 @@ pytest
 streamlit
 langchain-ollama
 langchain-groq
+langchain-openai

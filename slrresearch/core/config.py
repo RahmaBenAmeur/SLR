@@ -1,6 +1,8 @@
 """Configuration : lit le .env A LA DEMANDE (pas a l'import) et choisit le modele par role.
 
-Changer de fournisseur = changer UNE ligne du .env :  LLM_PROVIDER=ollama  ou  groq.
+Changer de fournisseur = changer UNE ligne du .env :  LLM_PROVIDER=ollama, groq  ou  openai
+(openai = toute API distante compatible OpenAI : Mistral, Cerebras, OpenRouter, Gemini, OpenAI...).
+Un ROLE peut utiliser un autre fournisseur que les autres : <ROLE>_PROVIDER=openai (ex. WRITER_PROVIDER=openai).
 Chaque fournisseur a ses propres modeles, donc rien d'autre a modifier.
 """
 import os
@@ -10,7 +12,7 @@ from typing import Mapping
 
 from slrresearch.core.errors import ConfigError
 
-PROVIDERS = ("ollama", "groq")
+PROVIDERS = ("ollama", "groq", "openai")
 # Fournisseur d'embeddings, INDEPENDANT du fournisseur LLM :
 #   ollama = Ollama local ; openai = toute API distante compatible OpenAI (/v1/embeddings :
 #   OpenAI, Mistral, Together, Jina, vLLM, LM Studio...).
@@ -40,6 +42,12 @@ class Settings:
     embedding_model: str = "text-embedding-3-small"  # utilise seulement avec embedding_provider=openai
     embedding_base_url: str = "https://api.openai.com/v1"  # idem
     embedding_api_key: str = ""  # idem
+    # LLM_PROVIDER=openai : API de chat compatible OpenAI (Mistral, Cerebras, OpenRouter...). Pas de valeur par defaut :
+    # l'adresse, la cle et le modele sont ceux du fournisseur choisi.
+    openai_base_url: str = ""
+    openai_api_key: str = ""
+    openai_model: str = ""
+    role_providers: dict = field(default_factory=dict)  # <ROLE>_PROVIDER : fournisseur propre a un role
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Settings":
@@ -61,11 +69,20 @@ class Settings:
                 f"EMBEDDING_PROVIDER={embedding_provider!r} inconnu ; valeurs possibles : {EMBEDDING_PROVIDERS}"
             )
 
-        # Surcharges par role, lues uniquement pour le fournisseur ACTIF :
-        #   OLLAMA_MODEL_JUDGE=...   /   GROQ_MODEL_JUDGE=...
+        # Fournisseur propre a un role (facultatif) : WRITER_PROVIDER=openai, PLANNER_PROVIDER=openai...
+        role_providers = {}
+        for role in ROLES:
+            value = get(f"{role.upper()}_PROVIDER").lower()
+            if value:
+                if value not in PROVIDERS:
+                    raise ConfigError(f"{role.upper()}_PROVIDER={value!r} inconnu ; valeurs possibles : {PROVIDERS}")
+                role_providers[role] = value
+
+        # Surcharges de modele par role, lues pour le fournisseur de CE role :
+        #   OLLAMA_MODEL_JUDGE=...   /   GROQ_MODEL_JUDGE=...   /   OPENAI_MODEL_WRITER=...
         role_models = {}
         for role in ROLES:
-            value = get(f"{provider.upper()}_MODEL_{role.upper()}")
+            value = get(f"{role_providers.get(role, provider).upper()}_MODEL_{role.upper()}")
             if value:
                 role_models[role] = value
 
@@ -85,16 +102,32 @@ class Settings:
             embedding_model=get("EMBEDDING_MODEL", "text-embedding-3-small"),
             embedding_base_url=get("EMBEDDING_BASE_URL", "https://api.openai.com/v1"),
             embedding_api_key=get("EMBEDDING_API_KEY"),
+            openai_base_url=get("OPENAI_BASE_URL"),
+            openai_api_key=get("OPENAI_API_KEY"),
+            openai_model=get("OPENAI_MODEL"),
+            role_providers=role_providers,
         )
+
+    def _model_of(self, provider: str) -> str:
+        if provider == "ollama":
+            return self.ollama_model
+        if provider == "openai":
+            return self.openai_model
+        return self.groq_model
 
     @property
     def default_model(self) -> str:
-        return self.ollama_model if self.llm_provider == "ollama" else self.groq_model
+        return self._model_of(self.llm_provider)
 
-    def model_for(self, role: str) -> str:
+    def provider_for(self, role: str) -> str:
+        """Fournisseur d'un role : <ROLE>_PROVIDER s'il existe, sinon LLM_PROVIDER."""
         if role not in ROLES:
             raise ConfigError(f"role inconnu : {role!r} ; roles possibles : {ROLES}")
-        return self.role_models.get(role) or self.default_model
+        return self.role_providers.get(role) or self.llm_provider
+
+    def model_for(self, role: str) -> str:
+        provider = self.provider_for(role)
+        return self.role_models.get(role) or self._model_of(provider)
 
     @property
     def active_embedding_model(self) -> str:
@@ -130,14 +163,15 @@ def load_settings(dotenv_path: str | Path = ".env", environ: Mapping[str, str] |
 
 
 def build_model(settings: Settings, role: str):
-    """Construit le modele LangChain (temperature=0) du fournisseur actif pour ce role.
+    """Construit le modele LangChain (temperature=0) du fournisseur de ce role.
 
     Les imports sont faits ICI : les tests et les autres modules n'ont pas besoin
     d'avoir langchain installe tant qu'on ne construit pas de vrai modele.
     """
     name = settings.model_for(role)
+    provider = settings.provider_for(role)
     try:
-        if settings.llm_provider == "ollama":
+        if provider == "ollama":
             from langchain_ollama import ChatOllama
 
             return ChatOllama(
@@ -145,6 +179,21 @@ def build_model(settings: Settings, role: str):
                 base_url=settings.ollama_base_url,
                 temperature=0,
                 client_kwargs={"timeout": settings.timeout_seconds},
+            )
+
+        if provider == "openai":
+            for value, variable in ((settings.openai_base_url, "OPENAI_BASE_URL"), (settings.openai_api_key, "OPENAI_API_KEY"),
+                                    (name, "OPENAI_MODEL")):
+                if not value:
+                    raise ConfigError(f"{variable} manquante dans .env (necessaire avec LLM_PROVIDER=openai)")
+            from langchain_openai import ChatOpenAI
+
+            return ChatOpenAI(
+                model=name,
+                base_url=settings.openai_base_url,
+                api_key=settings.openai_api_key,
+                temperature=0,
+                timeout=settings.timeout_seconds,
             )
 
         if not settings.groq_api_key:
@@ -162,5 +211,5 @@ def build_model(settings: Settings, role: str):
             **options,
         )
     except ImportError as exc:
-        pkg = "langchain-ollama" if settings.llm_provider == "ollama" else "langchain-groq"
+        pkg = {"ollama": "langchain-ollama", "openai": "langchain-openai"}.get(provider, "langchain-groq")
         raise ConfigError(f"paquet manquant : pip install {pkg}") from exc

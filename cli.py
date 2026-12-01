@@ -20,6 +20,10 @@
   python cli.py studycards --run-id demo       # étape 5b : fiche d'étude par LLM (5 champs par papier), citations vérifiées
   python cli.py studycards --run-id demo --pause 3 --max-calls 120 --max-tokens 400000   # Groq : 3 s entre appels, budgets
   python cli.py studycards --run-id demo --max-papers 20 --top-k 3 --force
+  python cli.py run --run-id demo --dry-run    # étape 10 : voir ce qui serait lancé (aucun appel)
+  python cli.py run --run-id demo              # enchaîne les étapes, s'arrête aux portes humaines, reprend
+  python cli.py run --run-id demo --from quality --until synthesis
+  python cli.py run --run-id demo --only synthesis
 
 Codes de sortie : 0 = étape terminée, 2 = en attente d'une décision humaine, 1 = échec.
 """
@@ -59,6 +63,9 @@ from slrresearch.screening.stage import HUMAN_DECISIONS, ScreeningStage
 from slrresearch.search.sources import SearchConfig
 from slrresearch.search.stage import SearchStage
 from slrresearch.core.schemas.synthesis import SynthesisOutcome
+from slrresearch.orchestrator.pipeline import select_steps
+from slrresearch.orchestrator.runner import Runner
+from slrresearch.orchestrator.stages import build_builders, load_options
 from slrresearch.synthesis.stage import SynthesisStage
 
 GATES = ("G1", "G2", "G3", "G4", "G5", "G6")
@@ -182,6 +189,16 @@ def _parser() -> argparse.ArgumentParser:
     sy.add_argument("--max-seconds", type=float, default=None)
     sy.add_argument("--pause", type=float, default=2.1, help="secondes entre deux appels LLM (défaut 2.1)")
     sy.add_argument("--force", action="store_true", help="ignorer le cache : refaire le plan et tous les thèmes")
+
+    r = sub.add_parser("run", help="étape 10 : enchaîner les étapes, s'arrêter aux portes humaines, reprendre")
+    r.add_argument("--run-id", required=True)
+    r.add_argument("--topic", default=None, help="sujet de la revue (obligatoire seulement si l'étape « questions » doit tourner)")
+    r.add_argument("--from", dest="from_step", default=None, help="première étape à examiner (ex. quality)")
+    r.add_argument("--until", dest="until_step", default=None, help="dernière étape à examiner (ex. synthesis)")
+    r.add_argument("--only", dest="only_step", default=None, help="n'examiner que cette étape")
+    r.add_argument("--dry-run", action="store_true", help="afficher ce qui serait lancé, sans rien exécuter (aucun appel LLM ni réseau)")
+    r.add_argument("--options", default="configs/run_options.yaml",
+                   help="fichier d'options par étape (défaut configs/run_options.yaml ; absent = options par défaut)")
 
     g = sub.add_parser("gates", help="lister les points de revue ouverts")
     g.add_argument("--run-id", required=True)
@@ -489,6 +506,23 @@ def main(argv=None, make_model=build_model, transport=None, env=None, stage_opti
             if store.exists("synthesis"):
                 _print_synthesis_summary(store)
             return code
+        if args.command == "run":
+            try:
+                steps = select_steps(args.from_step, args.until_step, args.only_step)
+            except ValueError as exc:
+                print(f"ERREUR : {exc}")
+                return 1
+            options = load_options(args.options)
+            if args.topic:
+                options["questions"]["topic"] = args.topic
+            runner = Runner(store, settings, build_builders(env=env, transport=transport), options, make_model=make_model)
+            if args.dry_run:
+                return runner.dry_run(steps, topic=args.topic or "").exit_code
+            try:
+                return runner.run(steps, topic=args.topic or "").exit_code
+            except KeyboardInterrupt:
+                print("INTERROMPU : l'état est enregistré, relancez la même commande pour reprendre.")
+                return 130
         if args.command == "gates":
             found = False
             for gate in GATES:

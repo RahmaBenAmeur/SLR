@@ -18,7 +18,7 @@ def test_switching_provider_switches_default_model():
 
 def test_unknown_provider_refused():
     with pytest.raises(ConfigError, match="inconnu"):
-        Settings.from_env({"LLM_PROVIDER": "openai"})
+        Settings.from_env({"LLM_PROVIDER": "fournisseur_inconnu"})
 
 
 def test_unknown_role_refused():
