@@ -47,7 +47,7 @@ from slrresearch.core.schemas.fidelity import FidelityOutcome
 from slrresearch.core.schemas.quality import QualityOutcome
 from slrresearch.core.store import RunStore
 from slrresearch.download.agent import DownloadSettings
-from slrresearch.download.stage import G3_DECISIONS, MISSING_POLICIES, POLICY_RESOLVER, DownloadStage, manual_pdf_problem
+from slrresearch.download.stage import MISSING_POLICIES, POLICY_RESOLVER, DownloadStage
 from slrresearch.extraction.card_stage import DEFAULT_TOP_K, StudyCardStage
 from slrresearch.extraction.stage import DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE, ExtractionStage
 from slrresearch.evidence.fidelity import FidelityStage
@@ -59,10 +59,11 @@ from slrresearch.quality.stage import QualityStage
 from slrresearch.core.schemas.facet_matrix import FacetMatrixOutcome
 from slrresearch.protocol.questions_stage import QuestionsStage
 from slrresearch.protocol.stage import ProtocolStage
-from slrresearch.screening.stage import HUMAN_DECISIONS, ScreeningStage
+from slrresearch.screening.stage import ScreeningStage
 from slrresearch.search.sources import SearchConfig
 from slrresearch.search.stage import SearchStage
 from slrresearch.core.schemas.synthesis import SynthesisOutcome
+from slrresearch.hitl.validation import close_review_item
 from slrresearch.orchestrator.pipeline import select_steps
 from slrresearch.orchestrator.runner import Runner
 from slrresearch.orchestrator.stages import build_builders, load_options
@@ -533,44 +534,8 @@ def main(argv=None, make_model=build_model, transport=None, env=None, stage_opti
                 print("Aucun point de revue ouvert.")
             return 0
         if args.command == "close":
-            decision = args.decision
-            if args.item.startswith("G2:"):
-                decision = decision.strip().lower()
-                if decision not in HUMAN_DECISIONS:  # un point fermé ne peut plus être rouvert : on refuse avant
-                    print(f"ERREUR : pour la porte G2, la décision doit être « include » ou « exclude » (reçu : {args.decision!r}).")
-                    return 1
-            if args.item.startswith("G3:"):
-                decision = decision.strip().lower()
-                if decision not in G3_DECISIONS:  # un point fermé ne peut plus être rouvert : on refuse avant
-                    print(f"ERREUR : pour la porte G3, la décision doit être « provided » ou « unavailable » (reçu : {args.decision!r}).")
-                    return 1
-                if decision == "provided":
-                    paper_id = args.item.split(":", 2)[2]
-                    paper = next((p for p in store.read_artifact("search", SearchOutcome).papers if p.id == paper_id), None)
-                    if paper is None:
-                        print(f"ERREUR : papier inconnu dans l'artefact search : {paper_id}")
-                        return 1
-                    problem = manual_pdf_problem(store, paper, DownloadSettings())
-                    if problem:
-                        print(f"ERREUR : le PDF déposé est inutilisable : {problem}")
-                        return 1
-            if args.item.startswith("G5:"):
-                decision = decision.strip().lower()
-                if decision not in ("approved", "rejected"):
-                    print(f"ERREUR : pour la porte G5, la décision doit être « approved » ou « rejected » (reçu : {args.decision!r}).")
-                    return 1
-            if args.item.startswith("G4:"):
-                decision = decision.strip().lower()
-                if decision not in ("approved", "rejected"):
-                    print(f"ERREUR : pour la porte G4, la décision doit être « approved » ou « rejected » (reçu : {args.decision!r}).")
-                    return 1
-
-            if args.item.startswith("G6:"):
-                decision = decision.strip().lower()
-                if decision not in ("approved", "rejected"):
-                    print(f"ERREUR : pour la porte G6, la décision doit être « approved » ou « rejected » (reçu : {args.decision!r}).")
-                    return 1
-            item = ctx.queue.close_item(args.item, decision, args.by, args.why)
+            # contrôles par porte (vocabulaire, PDF de G3) : slrresearch/hitl/validation.py, partagés avec l'interface
+            item = close_review_item(store, ctx.queue, args.item, args.decision, args.by, args.why)
             print(f"Fermé : {item.id} -> {item.decision} par {item.decided_by}.")
             return 0
     except SLRError as exc:

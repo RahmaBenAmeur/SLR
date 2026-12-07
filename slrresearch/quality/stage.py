@@ -17,6 +17,7 @@ from slrresearch.core.schemas.quality import (
     QualityAssessment, QualityOutcome, QualityPaper, QualitySummary,
 )
 from slrresearch.evidence.fidelity import ROLE as JUDGE_ROLE
+from slrresearch.evidence.facet_matrix import open_matrix_reviews
 from slrresearch.extraction.reader import load_paper_text
 from slrresearch.extraction.study_card import flat
 from slrresearch.quality.checklist import (
@@ -153,10 +154,10 @@ class QualityStage:
             extraction = ctx.store.read_artifact("extraction", ExtractionOutcome)
         except ArtifactNotFound as exc:
             return StageResult(status="failed", message=f"artefact requis introuvable : {exc}")
-        if evidence.plan_hash != plan.protocol_sha256 or matrix.plan_hash != plan.protocol_sha256:
-            return StageResult(status="failed", message="les artefacts de facettes ne correspondent pas au même plan")
-        if matrix.summary.missing or matrix.summary.blocking_missing:
-            return StageResult(status="failed", message="la matrice comporte encore des facettes manquantes; finir l'étape 7 avant la qualité")
+        pending = open_matrix_reviews(ctx.queue)
+        if pending:
+            return StageResult(status="waiting_human", review_items=pending,
+                               message=f"{len(pending)} facette(s) bloquante(s) manquante(s) attendent une décision (porte G5)")
         entries = {entry.paper_id: entry for entry in extraction.papers if entry.status == "extracted"}
         evidence_papers = [paper for paper in evidence.papers if paper.paper_id in entries]
         if self.max_papers is not None and len(evidence_papers) > self.max_papers:

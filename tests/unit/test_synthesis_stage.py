@@ -328,13 +328,24 @@ def test_reuses_llm_plan_and_unchanged_themes_but_not_after_force(tmp_path, prom
     assert router.calls == 8                                              # --force refait tout
 
 
-def test_stage_refuses_matrix_with_missing_facets(tmp_path, prompts):
+def test_stage_waits_for_the_open_g5_decision_on_missing_facets_and_makes_no_llm_call(tmp_path, prompts):
     store = RunStore(tmp_path, "run1")
     prepare(store, missing=True)
     router = Router([], {})
-    result = stage(prompts).run(make_ctx(store, router))
-    assert result.status == "failed" and "manquantes" in result.message and router.calls == 0
+    ctx = make_ctx(store, router)
+    ctx.queue.open_item("G5", "facet_matrix", "P1:F1", "Facette bloquante F1 manquante pour P1.")
+    result = stage(prompts).run(ctx)
+    assert result.status == "waiting_human" and "décision" in result.message and router.calls == 0
 
+
+def test_stage_is_not_blocked_by_missing_facets_once_decided(tmp_path, prompts):
+    """Plus d'impasse : une facette manquante dont la décision G5 est prise reste signalée « manquant » mais ne bloque plus."""
+    store = RunStore(tmp_path, "run1")
+    prepare(store, missing=True)
+    router = Router([good_plan()], ok_writers())
+    ctx = make_ctx(store, router)
+    result = stage(prompts).run(ctx)
+    assert "manquantes" not in result.message and router.calls > 0
 
 def test_invalid_writer_json_is_retried_once(tmp_path, prompts):
     store = RunStore(tmp_path, "run1")

@@ -316,17 +316,31 @@ def test_quality_stage_rejects_quote_not_present_in_source_chunk(tmp_path):
     assert llm.calls == 1
 
 
-def test_quality_stage_refuses_matrix_with_blocking_missing_facet(tmp_path):
+def test_quality_stage_waits_for_an_open_g5_decision_on_a_blocking_missing_facet(tmp_path):
     store = RunStore(tmp_path, "run1")
     prepare_run(store, blocking_missing=1)
     llm = FakeLLM([])
+    ctx = make_context(store, llm)
+    ctx.queue.open_item("G5", "facet_matrix", "P1:F1", "Facette bloquante F1 manquante pour P1.")
 
-    result = QualityStage(pause=0).run(make_context(store, llm))
+    result = QualityStage(pause=0).run(ctx)
 
-    assert result.status == "failed"
-    assert "facettes manquantes" in result.message
-    assert llm.calls == 0
+    assert result.status == "waiting_human" and "décision" in result.message
+    assert result.review_items and llm.calls == 0
 
+
+def test_quality_stage_is_not_blocked_by_missing_facets_once_the_g5_decision_is_taken(tmp_path):
+    """Une facette manquante dont la décision humaine est prise ne bloque plus : plus d'impasse."""
+    store = RunStore(tmp_path, "run1")
+    prepare_run(store, blocking_missing=1)
+    llm = FakeLLM([json.dumps(response_payload())])
+    ctx = make_context(store, llm)
+    item = ctx.queue.open_item("G5", "facet_matrix", "P1:F1", "Facette bloquante F1 manquante pour P1.")
+    ctx.queue.close_item(item.id, "approved", "reviewer", "absence confirmée")
+
+    result = QualityStage(pause=0).run(ctx)
+
+    assert result.status == "done" and llm.calls == 1
 
 def test_quality_cli_runs_stage_and_prints_summary(tmp_path, capsys, monkeypatch):
     import cli

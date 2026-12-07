@@ -48,6 +48,13 @@ def build_facet_matrix(plan: FacetPlanOutcome, evidence: FacetEvidenceOutcome) -
     )
     return FacetMatrixOutcome(version=VERSION, plan_hash=plan.protocol_sha256, papers=matrices, summary=summary)
 
+def open_matrix_reviews(queue) -> list:
+    """Points G5 de la matrice encore ouverts : seules les décisions humaines NON prises bloquent la suite.
+
+    Une facette manquante dont le point a été fermé reste signalée « manquant » dans les tableaux (jamais citée comme
+    preuve) ; une facette non bloquante manquante ne bloque jamais.
+    """
+    return [item for item in queue.open_items("G5") if item.target_type == "facet_matrix"]
 
 class FacetMatrixStage:
     name = ARTIFACT

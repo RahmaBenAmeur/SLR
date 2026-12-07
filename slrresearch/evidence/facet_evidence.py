@@ -29,8 +29,8 @@ _SUPPLEMENTAL_FIELDS = {
         "hyperparameters prompt settings temperature training epochs fine-tuning configuration",
     ),
     "methodology": FieldSpec(
-        "methodology", "Méthodologie et pratiques", "méthodes d'intégration du LLM au workflow de screening et pratiques recommandées",
-        "methodology workflow integration implementation human in the loop guidelines best practices screening",
+        "methodology", "Méthodologie et pratiques", "méthodes d'intégration de l'approche étudiée au workflow et pratiques recommandées",
+        "methodology workflow integration implementation human in the loop guidelines best practices",
     ),
 }
 

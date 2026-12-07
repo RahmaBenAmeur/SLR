@@ -32,7 +32,7 @@ class FacetPlanOutcome(BaseModel):
     protocol_sha256: str = Field(min_length=64, max_length=64)
     gate_id: str = Field(min_length=1)
     source_facets: list[FacetPlanSource] = Field(min_length=1)
-    facets: list[CanonicalFacet] = Field(min_length=8, max_length=8)
+    facets: list[CanonicalFacet] = Field(min_length=1, max_length=8)
 
     @model_validator(mode="after")
     def _consistent(self):
@@ -42,6 +42,6 @@ class FacetPlanOutcome(BaseModel):
         mapped_ids = [facet_id for facet in self.facets for facet_id in facet.source_facet_ids]
         if sorted(source_ids) != sorted(mapped_ids):
             raise ValueError("each source facet must map to exactly one canonical facet")
-        if len({facet.id for facet in self.facets}) != 8:
+        if len({facet.id for facet in self.facets}) != len(self.facets):
             raise ValueError("canonical facet categories must be unique")
         return self

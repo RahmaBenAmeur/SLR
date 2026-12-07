@@ -14,6 +14,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from slrresearch.core.contract import StageResult
+from slrresearch.evidence.facet_matrix import open_matrix_reviews
 from slrresearch.core.errors import ArtifactNotFound, BudgetExceeded, LLMError
 from slrresearch.core.schemas.documents import DocumentsOutcome
 from slrresearch.core.schemas.extraction import ExtractionOutcome
@@ -147,8 +148,10 @@ class SynthesisStage:
         quality = ctx.store.read_artifact("quality", QualityOutcome) if ctx.store.exists("quality") else None
         if matrix.plan_hash != plan.protocol_sha256:
             return StageResult(status="failed", message="la matrice ne correspond pas au plan de facettes")
-        if matrix.summary.missing or matrix.summary.blocking_missing:
-            return StageResult(status="failed", message="la matrice comporte encore des facettes manquantes; finir l'étape 7 avant la synthèse")
+        pending = open_matrix_reviews(ctx.queue)
+        if pending:
+            return StageResult(status="waiting_human", review_items=pending,
+                               message=f"{len(pending)} facette(s) bloquante(s) manquante(s) attendent une décision (porte G5)")
         pack = build_evidence_pack(matrix, plan)
         if not pack:
             return StageResult(status="failed", message="aucune preuve acceptée : rien à synthétiser")
